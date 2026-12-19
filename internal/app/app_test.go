@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thewalkingtoast/dumpster/internal/store"
 )
 
 // newTestApp starts an App on ephemeral ports and stops it when the test ends.
@@ -223,5 +227,33 @@ func TestStaticServesStylesheet(t *testing.T) {
 	}
 	if !strings.Contains(body, "--accent") {
 		t.Fatal("stylesheet looks empty")
+	}
+}
+
+// A failing backend reason can name a host and port; the ops endpoint says
+// "down" without handing that to every caller.
+type unhealthyStore struct{ store.Backend }
+
+func (unhealthyStore) Health() error {
+	return errors.New("dial tcp 10.0.0.5:6379: connect: connection refused")
+}
+
+func TestHealthzDoesNotLeakBackendError(t *testing.T) {
+	a := newTestApp(t)
+	a.store = unhealthyStore{Backend: a.store}
+
+	res, body := get(t, a.BaseURL()+"/healthz")
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", res.StatusCode)
+	}
+	if strings.Contains(body, "10.0.0.5") || strings.Contains(body, "connection refused") {
+		t.Fatalf("healthz leaked the backend error: %s", body)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatalf("decode body: %v (%s)", err, body)
+	}
+	if ok, _ := payload["ok"].(bool); ok {
+		t.Fatalf("ok = %v, want false", payload["ok"])
 	}
 }

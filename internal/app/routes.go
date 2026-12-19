@@ -33,9 +33,9 @@ func (a *App) routes() *http.ServeMux {
 func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if a.store != nil {
 		if err := a.store.Health(); err != nil {
+			a.log.Error("health check failed", "err", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"ok":    false,
-				"error": err.Error(),
+				"ok": false,
 			})
 			return
 		}
