@@ -177,7 +177,7 @@ func (a *App) Start() error {
 	}
 
 	go func() { _ = a.httpSrv.Serve(hl) }()
-	go func() { _ = a.grpcSrv.Serve(gl) }()
+	go func() { _ = a.grpcSrv.Serve(gatedListener{Listener: gl, app: a}) }()
 	go a.acceptTCP(tl)
 	go a.readUDP(ul)
 	go a.reapLoop()

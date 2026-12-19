@@ -75,6 +75,41 @@ func (a *App) admitIngest(ip string) bool {
 	return a.ingest.Allow(ip)
 }
 
+// gatedListener applies the per-address connection cap to a stream listener.
+// gRPC gets its own listener, so without this wrapper a caller could hold
+// unlimited idle HTTP/2 connections while /ws and /sse were capped.
+type gatedListener struct {
+	net.Listener
+	app *App
+}
+
+func (l gatedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		release, ok := l.app.admitConn(ipFromAddr(c.RemoteAddr()))
+		if !ok {
+			_ = c.Close()
+			continue
+		}
+		return &gatedConn{Conn: c, release: release}, nil
+	}
+}
+
+type gatedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *gatedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
 // ipFromAddr is the address of a raw connection, without the port.
 func ipFromAddr(addr net.Addr) string {
 	if addr == nil {

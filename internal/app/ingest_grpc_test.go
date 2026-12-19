@@ -139,3 +139,59 @@ func TestGRPCIngestDrawsOnTheSameBudget(t *testing.T) {
 		t.Fatalf("records = %d, want 2 (the refused call must not be recorded)", got)
 	}
 }
+
+// gRPC connections are long-lived too: the per-address connection cap must
+// apply before the HTTP/2 session is accepted, like /ws and /sse.
+func TestGRPCConnectionsAreCappedPerAddress(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.MaxConnsPerIP = 1 })
+	id := rent(t, a)
+	cc := grpcClient(t, a)
+	method := "/d" + strings.ReplaceAll(id, "-", "") + "/Anything"
+	invoke := func(ctx context.Context, body string) error {
+		return cc.Invoke(ctx, method,
+			&rawproto.Message{Body: []byte(body)},
+			&rawproto.Message{},
+			grpc.ForceCodec(rawproto.Codec{}),
+		)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := invoke(ctx, "one"); err != nil {
+		t.Fatalf("first grpc call: %v", err)
+	}
+	cancel()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && a.conns.held("127.0.0.1") == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if held := a.conns.held("127.0.0.1"); held != 1 {
+		t.Fatalf("held = %d after first grpc connection, want 1", held)
+	}
+
+	cc2 := grpcClient(t, a)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel2()
+	err := cc2.Invoke(ctx2, method,
+		&rawproto.Message{Body: []byte("two")},
+		&rawproto.Message{},
+		grpc.ForceCodec(rawproto.Codec{}),
+	)
+	if err == nil {
+		t.Fatal("the over-cap grpc connection was accepted")
+	}
+	if held := a.conns.held("127.0.0.1"); held != 1 {
+		t.Fatalf("held = %d after refused grpc conn, want 1", held)
+	}
+	if got := len(records(t, a, id)); got != 1 {
+		t.Fatalf("records = %d, want 1 (refused connection must not be recorded)", got)
+	}
+
+	_ = cc.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && a.conns.held("127.0.0.1") != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if held := a.conns.held("127.0.0.1"); held != 0 {
+		t.Fatalf("held = %d after closing the grpc client, want 0", held)
+	}
+}
