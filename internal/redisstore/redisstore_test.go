@@ -3,6 +3,7 @@ package redisstore
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,32 @@ func TestNegativeSequenceIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "refusing to record") {
 		t.Fatalf("error = %v, want the sequence refusal", err)
+	}
+}
+
+// LTRIM drops sequence numbers from the record list; the matching rec:<id>:<seq>
+// keys must go with them, or every record ever written is retained until expiry.
+func TestTrimmedRecordKeysAreDeleted(t *testing.T) {
+	b, mr := newBackend(t) // MaxRecords: 3
+	d, err := b.Create("10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := b.Add(d.ID, &model.Record{Kind: model.KindHTTP}); err != nil {
+			t.Fatalf("Add %d: %v", i+1, err)
+		}
+	}
+	for seq := 3; seq <= 5; seq++ {
+		key := "dumpster:rec:" + d.ID + ":" + strconv.Itoa(seq)
+		if !mr.Exists(key) {
+			t.Fatalf("live record key %s is missing", key)
+		}
+	}
+	for seq := 1; seq <= 2; seq++ {
+		key := "dumpster:rec:" + d.ID + ":" + strconv.Itoa(seq)
+		if mr.Exists(key) {
+			t.Fatalf("trimmed record key %s is still stored", key)
+		}
 	}
 }

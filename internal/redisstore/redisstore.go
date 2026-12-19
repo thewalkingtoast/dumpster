@@ -203,18 +203,41 @@ func (b *Backend) Add(sid string, rec *model.Record) (model.Record, error) {
 
 	listKey := b.key("r", sid)
 	recKey := b.key("rec", sid, strconv.FormatInt(seq, 10))
-	pipe := b.rdb.TxPipeline()
-	pipe.LPush(ctx, listKey, seq)
-	pipe.LTrim(ctx, listKey, 0, int64(b.limits.MaxRecords-1))
-	pipe.Set(ctx, recKey, blob, 0)
-	pipe.PExpireAt(ctx, listKey, d.ExpiresAt)
-	pipe.PExpireAt(ctx, recKey, d.ExpiresAt)
-	pipe.PExpireAt(ctx, b.key("seq", sid), d.ExpiresAt)
-	if _, err := pipe.Exec(ctx); err != nil {
+	if err := addRecordScript.Run(ctx, b.rdb,
+		[]string{listKey, b.key("seq", sid), recKey},
+		b.limits.MaxRecords, strconv.FormatInt(seq, 10), blob,
+		d.ExpiresAt.UnixMilli(), b.key("rec", sid)+":").Err(); err != nil {
 		return model.Record{}, err
 	}
 	return stored, nil
 }
+
+// addRecordScript pushes the new record and trims the list atomically, deleting
+// the evicted rec:<id>:<seq> keys in the same step. Without the DELs the list
+// stayed capped at MaxRecords while every trimmed record remained in Redis until
+// the dumpster expired.
+var addRecordScript = redis.NewScript(`
+local listKey = KEYS[1]
+local seqKey = KEYS[2]
+local recKey = KEYS[3]
+local maxRecords = tonumber(ARGV[1])
+local seq = ARGV[2]
+local blob = ARGV[3]
+local expiresAt = tonumber(ARGV[4])
+local recPrefix = ARGV[5]
+
+redis.call('LPUSH', listKey, seq)
+local evicted = redis.call('LRANGE', listKey, maxRecords, -1)
+redis.call('LTRIM', listKey, 0, maxRecords - 1)
+for _, old in ipairs(evicted) do
+  redis.call('DEL', recPrefix .. old)
+end
+redis.call('SET', recKey, blob)
+redis.call('PEXPIREAT', listKey, expiresAt)
+redis.call('PEXPIREAT', recKey, expiresAt)
+redis.call('PEXPIREAT', seqKey, expiresAt)
+return seq
+`)
 
 // AppendEvent rewrites one record with an extra event.
 //
