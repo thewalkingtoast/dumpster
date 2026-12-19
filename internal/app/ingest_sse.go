@@ -64,6 +64,11 @@ func (a *App) handleSSEListen(w http.ResponseWriter, r *http.Request, sid string
 		return
 	}
 	defer release()
+	if !a.admitIngest(a.clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
 
 	start := time.Now()
 	d, ok := a.mustDumpster(w, sid)

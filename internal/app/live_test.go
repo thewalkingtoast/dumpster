@@ -89,3 +89,46 @@ func TestLiveSendsExpiredWhenReaped(t *testing.T) {
 		t.Fatalf("type = %q, want expired", got.Type)
 	}
 }
+
+// The dashboard socket is a long-lived connection like /ws, /sse and TCP, so it
+// has to draw on the same per-address connection cap.
+func TestLiveSocketIsGatedPerAddress(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.MaxConnsPerIP = 1 })
+	id := rent(t, a)
+
+	dial := func() (*websocket.Conn, *http.Response, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		return websocket.Dial(ctx, wsURL(a, "/d/"+id+"/_live"), nil)
+	}
+
+	first, _, err := dial()
+	if err != nil {
+		t.Fatalf("first live dial: %v", err)
+	}
+	defer first.CloseNow()
+
+	second, res, err := dial()
+	if err == nil {
+		second.CloseNow()
+		t.Fatal("the over-cap live socket was accepted")
+	}
+	if res != nil && res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second dial status = %d, want 429", res.StatusCode)
+	}
+
+	first.CloseNow()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && a.conns.held("127.0.0.1") != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if held := a.conns.held("127.0.0.1"); held != 0 {
+		t.Fatalf("live socket left the gate holding %d", held)
+	}
+
+	third, _, err := dial()
+	if err != nil {
+		t.Fatalf("dial after close: %v", err)
+	}
+	third.CloseNow()
+}

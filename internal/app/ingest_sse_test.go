@@ -240,3 +240,34 @@ func TestRemovedEmitEndpointSaysWhatReplacedIt(t *testing.T) {
 		t.Fatalf("a call to the removed endpoint recorded %d row(s)", n)
 	}
 }
+
+// Opening an SSE listener mints a record and triggers the welcome burst, so it
+// must draw on the per-address ingest budget just like HTTP and gRPC.
+func TestSSEListenerDrawsOnIngestBudget(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.IngestPerMinute = 1 })
+	id := rent(t, a)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.BaseURL()+"/d/"+id+"/sse", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatalf("first SSE listener: %v", err)
+	}
+	defer first.Body.Close()
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first SSE status = %d, want 200", first.StatusCode)
+	}
+
+	second, err := (&http.Client{Timeout: 3 * time.Second}).Get(a.BaseURL() + "/d/" + id + "/sse")
+	if err != nil {
+		t.Fatalf("second SSE listener: %v", err)
+	}
+	defer second.Body.Close()
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second SSE status = %d, want 429", second.StatusCode)
+	}
+}

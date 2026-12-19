@@ -23,6 +23,11 @@ func (a *App) handleWSIngest(w http.ResponseWriter, r *http.Request, sid string)
 	if !ok {
 		return
 	}
+	if !a.admitIngest(a.clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
 
 	release, admitted := a.admitConn(a.clientIP(r))
 	if !admitted {
@@ -86,6 +91,11 @@ func (a *App) handleWSIngest(w http.ResponseWriter, r *http.Request, sid string)
 		if err != nil {
 			flushBody()
 			a.closeRecord(d.ID, stored.Seq, closeNote(err))
+			return
+		}
+		if !a.admitIngest(a.clientIP(r)) {
+			a.closeRecord(d.ID, stored.Seq, "ingest rate limit")
+			_ = c.Close(websocket.StatusTryAgainLater, "ingest rate limit")
 			return
 		}
 		total += len(data)
