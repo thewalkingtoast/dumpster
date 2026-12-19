@@ -178,7 +178,7 @@ func recordSize(r *model.Record) int64 {
 		}
 	}
 	for _, ev := range r.Events {
-		n += int64(len(ev.Text)) + 32
+		n += eventSize(ev)
 	}
 	for k, v := range r.Meta {
 		n += int64(len(k) + len(v))
@@ -186,29 +186,35 @@ func recordSize(r *model.Record) int64 {
 	return n
 }
 
+// eventSize is the retained-byte estimate for one event, including the base64
+// payload binary frames carry.
+func eventSize(ev model.Event) int64 {
+	return int64(len(ev.Text)+len(ev.Base64)) + 32
+}
+
 // stripBodies keeps the shape of a request and drops its payload. The byte
 // counts survive, so the page can still say how much arrived and how much was
 // kept — "40 KB arrived, body not stored" is far more useful than a blank row.
 func stripBodies(r model.Record) model.Record {
-	if r.Req == nil {
-		return r
-	}
-	req := *r.Req
-	req.BodyText = ""
-	req.BodyBase64 = ""
-	req.BodySkipped = true
-	if req.Decoded != nil {
-		d := *req.Decoded
-		d.Value = nil
-		d.Truncated = true
-		req.Decoded = &d
-	}
 	out := r
-	out.Req = &req
+	if r.Req != nil {
+		req := *r.Req
+		req.BodyText = ""
+		req.BodyBase64 = ""
+		req.BodySkipped = true
+		if req.Decoded != nil {
+			d := *req.Decoded
+			d.Value = nil
+			d.Truncated = true
+			req.Decoded = &d
+		}
+		out.Req = &req
+	}
 	if len(r.Events) > 0 {
 		evs := make([]model.Event, len(r.Events))
 		for i, ev := range r.Events {
 			ev.Text = ""
+			ev.Base64 = ""
 			evs[i] = ev
 		}
 		out.Events = evs
@@ -336,7 +342,18 @@ func (s *Store) AppendEvent(sid string, seq uint64, ev model.Event) (model.Recor
 	} else {
 		ev.At = ev.At.UTC()
 	}
+	evSize := eventSize(ev)
+	if limit := s.limits.MaxBytesPerDumpster; limit > 0 && e.bytes+evSize > int64(limit) {
+		r.DroppedEvents++
+		return *r, nil
+	}
+	if s.limits.MaxBytes > 0 && s.bytes+evSize > int64(s.limits.MaxBytes) {
+		r.DroppedEvents++
+		return *r, nil
+	}
 	r.Events = append(r.Events, ev)
+	e.bytes += evSize
+	s.bytes += evSize
 	return *r, nil
 }
 

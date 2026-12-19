@@ -332,3 +332,68 @@ func TestStoredTimesAreUTC(t *testing.T) {
 		t.Fatalf("event time = %v, want UTC", upd.Events)
 	}
 }
+
+// Binary stream frames are stored as base64 strings; that payload must be part
+// of the retained-byte estimate or the byte budget pins at zero while memory grows.
+func TestRecordSizeCountsEventBase64(t *testing.T) {
+	r := &model.Record{Events: []model.Event{{Base64: strings.Repeat("B", 4096)}}}
+	if got := recordSize(r); got < 4096 {
+		t.Fatalf("recordSize = %d, want at least 4096 for a base64 event payload", got)
+	}
+}
+
+// Appending events grows a live record after Add's budget check. It has to
+// account the new payload and stop accepting events once the budget is spent,
+// rather than growing one websocket row without bound.
+func TestAppendEventAccountsAndCapsPayloadBytes(t *testing.T) {
+	const limit = 8 << 10
+	s := New(Limits{MaxRecords: 10, MaxEvents: 500, MaxBytesPerDumpster: limit}, time.Hour)
+	d, err := s.Create("10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.Add(d.ID, &model.Record{Kind: model.KindWS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("A", 1024)
+	for i := 0; i < 30; i++ {
+		if _, err := s.AppendEvent(d.ID, rec.Seq, model.Event{Type: "frame", Base64: payload}); err != nil {
+			t.Fatalf("AppendEvent %d: %v", i, err)
+		}
+	}
+	recs, _ := s.List(d.ID)
+	if len(recs[0].Events) == 0 || len(recs[0].Events) >= 30 {
+		t.Fatalf("events = %d, want some kept and the overflow dropped", len(recs[0].Events))
+	}
+	if recs[0].DroppedEvents == 0 {
+		t.Fatal("events dropped for the byte budget were not counted in dropped_events")
+	}
+	e, _ := s.entry(d.ID)
+	e.mu.Lock()
+	got := e.bytes
+	e.mu.Unlock()
+	if got > limit {
+		t.Fatalf("accounted bytes = %d after event appends, want <= %d", got, limit)
+	}
+}
+
+// Stripping bodies under the board budget has to clear every payload field, not
+// just the text one; base64 events were left behind before.
+func TestStripBodiesClearsEventPayloads(t *testing.T) {
+	s := New(Limits{MaxRecords: 10, MaxBytes: 1}, time.Hour)
+	d, err := s.Create("10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.Add(d.ID, &model.Record{
+		Kind:   model.KindWS,
+		Events: []model.Event{{Type: "binary", Text: "secret", Base64: "c2VjcmV0"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Events[0].Text != "" || rec.Events[0].Base64 != "" {
+		t.Fatalf("stripped record kept event payload: %+v", rec.Events[0])
+	}
+}
