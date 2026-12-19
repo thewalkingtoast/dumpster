@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thewalkingtoast/dumpster/internal/model"
 )
@@ -284,5 +286,44 @@ func TestStaticServesAppJS(t *testing.T) {
 	}
 	if strings.Contains(body, "innerHTML") {
 		t.Fatal("app.js must never assign innerHTML with request-derived data")
+	}
+}
+
+// A slow or half-sent request body must not hold a handler goroutine forever.
+func TestHTTPIngestSlowBodyHitsReadDeadline(t *testing.T) {
+	a := newTestApp(t)
+	a.bodyReadTimeout = 100 * time.Millisecond
+	id := rent(t, a)
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, err := http.NewRequest(http.MethodPost, a.BaseURL()+"/d/"+id+"/slow", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res, err := http.DefaultClient.Do(req)
+		if err == nil {
+			res.Body.Close()
+		}
+	}()
+	if _, err := pw.Write([]byte("partial")); err != nil {
+		t.Fatalf("write body: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(records(t, a, id)) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := len(records(t, a, id)); got != 1 {
+		t.Fatalf("records = %d, want 1; a slow body held the handler past the read deadline", got)
+	}
+	_ = pw.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the client request did not finish")
 	}
 }

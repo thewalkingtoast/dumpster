@@ -69,7 +69,7 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleRent(w http.ResponseWriter, r *http.Request) {
 	// Checked before the rate limiter: a forged request must not spend the
 	// caller's allowance any more than it should mint a dumpster.
-	if !a.csrfOK(r) {
+	if !a.csrfOK(w, r) {
 		a.renderError(w, http.StatusForbidden, "That request did not come from this page",
 			"Reload the page and press the button again.")
 		return

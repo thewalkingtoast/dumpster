@@ -135,3 +135,52 @@ func TestPageShipsNoScriptAndTightHeaders(t *testing.T) {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
 }
+
+// The rent form only needs a token field; an oversized body must not be parsed
+// before the CSRF check rejects it.
+func TestRentFormBodyIsCapped(t *testing.T) {
+	a := newTestApp(t)
+	token := csrfFromPage(t, a)
+	form := url.Values{csrfField: {token}, "pad": {strings.Repeat("x", 1<<20)}}
+	req, err := http.NewRequest(http.MethodPost, a.BaseURL()+"/rent", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatalf("POST /rent: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode == http.StatusSeeOther || res.StatusCode == http.StatusOK {
+		t.Fatalf("oversized rent form was accepted with status %d", res.StatusCode)
+	}
+	if n := a.store.Len(); n != 0 {
+		t.Fatalf("oversized rent form minted %d dumpster(s)", n)
+	}
+}
+
+// A browser origin is http(s) or the opaque "null"; an unknown scheme claiming
+// another origin must be refused rather than treated as "unknown".
+func TestUnknownOriginSchemeIsRefused(t *testing.T) {
+	a := newTestApp(t)
+	token := csrfFromPage(t, a)
+	form := url.Values{csrfField: {token}}
+	req, err := http.NewRequest(http.MethodPost, a.BaseURL()+"/rent", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "chrome-extension://abcdef")
+	res, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 for an unknown origin scheme", res.StatusCode)
+	}
+	if n := a.store.Len(); n != 0 {
+		t.Fatalf("unknown-scheme origin minted %d dumpster(s)", n)
+	}
+}
