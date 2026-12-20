@@ -46,6 +46,21 @@ func sseEventName(raw string) string {
 	return clean
 }
 
+// sseFrame renders one complete SSE frame. Data is split into one data: line per
+// source line, so a newline in a future publisher's payload cannot inject an
+// event field or a second frame; event names are sanitised as well.
+func sseFrame(id int, event, data string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "id: %d\nevent: %s\n", id, sseEventName(event))
+	data = strings.ReplaceAll(data, "\r\n", "\n")
+	data = strings.ReplaceAll(data, "\r", "\n")
+	for _, line := range strings.Split(data, "\n") {
+		fmt.Fprintf(&b, "data: %s\n", line)
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
 // sseMessage is what an emission publishes through the hub. Listeners share that
 // channel with dashboard bookkeeping, so they filter on Type.
 type sseMessage struct {
@@ -64,6 +79,11 @@ func (a *App) handleSSEListen(w http.ResponseWriter, r *http.Request, sid string
 		return
 	}
 	defer release()
+	if !a.admitIngest(a.clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
 
 	start := time.Now()
 	d, ok := a.mustDumpster(w, sid)
@@ -140,7 +160,7 @@ func (a *App) handleSSEListen(w http.ResponseWriter, r *http.Request, sid string
 			if err := json.Unmarshal(payload, &msg); err != nil || msg.Type != "sse" {
 				continue // bookkeeping for the dashboard shares this channel
 			}
-			frame := fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", msg.ID, sseEventName(msg.Event), msg.Data)
+			frame := sseFrame(msg.ID, msg.Event, msg.Data)
 			if _, err := io.WriteString(w, frame); err != nil {
 				a.closeRecord(d.ID, stored.Seq, "client write failed")
 				return

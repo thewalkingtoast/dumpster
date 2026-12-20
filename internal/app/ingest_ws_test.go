@@ -334,3 +334,81 @@ func TestNormalCloseStillReadsAsNormal(t *testing.T) {
 	}
 	t.Fatal("the socket row never closed")
 }
+
+// A websocket accept mints a record, so it must draw on the ingest budget too.
+func TestWSIngestDrawsOnIngestBudget(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.IngestPerMinute = 1 })
+	id := rent(t, a)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first, _, err := websocket.Dial(ctx, wsURL(a, "/d/"+id+"/ws"), nil)
+	if err != nil {
+		t.Fatalf("first ws dial: %v", err)
+	}
+	defer first.CloseNow()
+
+	second, res, err := websocket.Dial(ctx, wsURL(a, "/d/"+id+"/ws"), nil)
+	if err == nil {
+		second.CloseNow()
+		t.Fatal("the over-budget websocket was accepted")
+	}
+	if res != nil && res.StatusCode != 429 {
+		t.Fatalf("second ws dial status = %d, want 429", res.StatusCode)
+	}
+	if got := len(records(t, a, id)); got != 1 {
+		t.Fatalf("records = %d, want 1 (refused socket must not be recorded)", got)
+	}
+}
+
+// Frames are ingested items as well: once the per-address budget is spent the
+// socket stops accepting frames instead of growing the record without bound.
+func TestWSFramesDrawOnIngestBudget(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.IngestPerMinute = 2 })
+	id := rent(t, a)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, wsURL(a, "/d/"+id+"/ws"), nil) // token 1
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.CloseNow()
+
+	if err := c.Write(ctx, websocket.MessageText, []byte("one")); err != nil { // token 2
+		t.Fatalf("write one: %v", err)
+	}
+	if _, _, err := c.Read(ctx); err != nil {
+		t.Fatalf("read echo one: %v", err)
+	}
+	if err := c.Write(ctx, websocket.MessageText, []byte("two")); err != nil {
+		t.Fatalf("write two: %v", err)
+	}
+	_, _, err = c.Read(ctx)
+	if err == nil {
+		t.Fatal("the over-budget frame was echoed")
+	}
+	if status := websocket.CloseStatus(err); status != websocket.StatusTryAgainLater {
+		t.Fatalf("close status = %v, want %v", status, websocket.StatusTryAgainLater)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		recs := records(t, a, id)
+		for _, rec := range recs {
+			if rec.Kind != model.KindWS {
+				continue
+			}
+			for _, ev := range rec.Events {
+				if ev.Type == "text" && ev.Text == "two" {
+					t.Fatal("the over-budget frame was recorded")
+				}
+			}
+			if rec.Closed {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the socket was not closed after the ingest budget ran out")
+}

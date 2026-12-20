@@ -21,6 +21,10 @@ const csrfTTL = 12 * time.Hour
 const (
 	csrfField  = "csrf"
 	csrfHeader = "X-CSRF-Token"
+
+	// maxCSRFBody bounds the rent form: the token is ~120 bytes, so anything
+	// bigger than this is not a form a human submitted.
+	maxCSRFBody = 16 << 10
 )
 
 // csrf mints stateless tokens with a per-process secret.
@@ -101,16 +105,25 @@ func (c *csrf) Valid(token string) bool {
 // the form field or a header, and additionally rejects a cross-origin request
 // outright: browsers attach Origin to form posts, and a same-origin page is the
 // only thing that should be renting a dumpster.
-func (a *App) csrfOK(r *http.Request) bool {
+func (a *App) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 	if a.csrf == nil {
 		return true // app built without one (tests of other paths); never in Start
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
 		return false
 	}
-	token := r.PostFormValue(csrfField)
+	// Prefer the header: it does not require parsing a request body at all.
+	token := r.Header.Get(csrfHeader)
 	if token == "" {
-		token = r.Header.Get(csrfHeader)
+		// PostFormValue would parse a multipart/urlencoded body of any size. Cap
+		// it and bound the time it may take before ParseForm runs.
+		r.Body = http.MaxBytesReader(w, r.Body, maxCSRFBody)
+		if a.bodyReadTimeout > 0 {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(a.bodyReadTimeout))
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+		}
+		token = r.PostFormValue(csrfField)
 	}
 	return a.csrf.Valid(token)
 }
@@ -131,7 +144,7 @@ func sameOrigin(r *http.Request, origin string) bool {
 		rest, ok = strings.CutPrefix(origin, "https://")
 	}
 	if !ok {
-		return true // a scheme we do not model; the token still has to be valid
+		return false // only http(s) is a browser page origin; anything else is elsewhere
 	}
 	// Only a real origin naming a different host is a contradiction.
 	return strings.EqualFold(rest, r.Host)

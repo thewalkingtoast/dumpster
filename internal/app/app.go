@@ -44,14 +44,18 @@ type App struct {
 	// sooner), and a debug page whose stream quietly dies is worse than useless.
 	sseKeepAlive time.Duration
 
+	// bodyReadTimeout bounds how long an HTTP ingest or rent-form body may take
+	// to arrive. Overridable in tests.
+	bodyReadTimeout time.Duration
+
 	// welcomeEvery is the gap between the automatic events a new listener gets and
 	// the automatic pings a new socket gets. One a second, not all at once: the
 	// point is to watch them arrive, and a burst that lands in one frame proves the
 	// pipe opens but not that it stays open.
 	welcomeEvery time.Duration
-	conns  *connGate
-	csrf   *csrf
-	log    *slog.Logger
+	conns        *connGate
+	csrf         *csrf
+	log          *slog.Logger
 
 	httpSrv *http.Server
 	httpLis net.Listener
@@ -84,18 +88,19 @@ func New(cfg Config) *App {
 	}
 	return &App{
 		initErr: initErr,
-		cfg:    cfg,
-		hub:    hub.New(128),
-		rl:     ratelimit.New(cfg.RentPerHour, time.Hour),
-		ingest: ratelimit.New(cfg.IngestPerMinute, time.Minute),
+		cfg:     cfg,
+		hub:     hub.New(128),
+		rl:      ratelimit.New(cfg.RentPerHour, time.Hour),
+		ingest:  ratelimit.New(cfg.IngestPerMinute, time.Minute),
 
-		sseKeepAlive: 15 * time.Second,
-		welcomeEvery: time.Second,
-		conns:  newConnGate(cfg.MaxConnsPerIP),
-		csrf:   tokens,
-		log:    slog.Default(),
-		ctx:    ctx,
-		cancel: cancel,
+		sseKeepAlive:    15 * time.Second,
+		bodyReadTimeout: 30 * time.Second,
+		welcomeEvery:    time.Second,
+		conns:           newConnGate(cfg.MaxConnsPerIP),
+		csrf:            tokens,
+		log:             slog.Default(),
+		ctx:             ctx,
+		cancel:          cancel,
 	}
 }
 
@@ -172,7 +177,7 @@ func (a *App) Start() error {
 	}
 
 	go func() { _ = a.httpSrv.Serve(hl) }()
-	go func() { _ = a.grpcSrv.Serve(gl) }()
+	go func() { _ = a.grpcSrv.Serve(gatedListener{Listener: gl, app: a}) }()
 	go a.acceptTCP(tl)
 	go a.readUDP(ul)
 	go a.reapLoop()

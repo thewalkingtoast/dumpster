@@ -242,7 +242,9 @@ $ GET /d/<id>/sse (two listeners open)   → the second connection's burst reach
    an appending proxy must not be trusted.
 5. **`/healthz` returns the backend error string** on failure (503). With Redis
    this can name a host and port. Judged acceptable for an ops endpoint on a
-   debug tool; the value of a real reason outweighs the disclosure.
+   debug tool; the value of a real reason outweighs the disclosure. *(Resolved in
+   the follow-up hardening, §9: the endpoint now returns only `{"ok":false}` and
+   logs the error server-side.)*
 6. **The CSRF token is not bound to a dumpster.** A token minted on dumpster A's
    page is valid for emitting to dumpster B — but B's id is itself the
    capability, so this grants nothing new. Tokens live 12 hours.
@@ -257,6 +259,8 @@ $ GET /d/<id>/sse (two listeners open)   → the second connection's burst reach
 | Low | Count gRPC **connections** per IP, not just messages | needs a `stats.Handler`; the message budget already bounds work |
 | Low | Redact the `/healthz` error (or gate it behind localhost) | ops value vs. minor disclosure |
 | Low | Rate-limit **rent** per IPv6 /64 rather than per address | a single /64 can rotate 2^64 addresses; only matters if rent abuse appears in practice |
+
+All four were implemented in the 2026-12-19 follow-up hardening (§9).
 
 ---
 
@@ -277,3 +281,30 @@ The four new guards are named so they can be run alone:
 
 Each was mutation-checked: with the guard removed the test fails, with it
 restored the test passes.
+
+---
+
+## 9. Follow-up hardening (2026-12-19, vuln-scan)
+
+A follow-up Semgrep pass on `b1ebb77` closed the remaining resource-control and
+edge-case findings:
+
+- **Event byte accounting:** `recordSize` now counts `Event.Base64`; `AppendEvent`
+  draws added events against the dumpster and board budgets and counts refused
+  events in `dropped_events`; `stripBodies` clears both text and base64 event
+  payloads, including records with no `Request` (TCP/UDP).
+- **Redis retention:** record trimming now deletes the evicted
+  `dumpster:rec:<id>:<seq>` keys atomically in Lua, and dumpster creation checks
+  both caps and writes in one Lua step so concurrent rents cannot overshoot them.
+- **Connection and ingest parity:** `/_live` sockets use `admitConn`; gRPC
+  connections use the same per-address connection gate; WebSocket accepts and
+  frames and SSE listener opens draw on `admitIngest`; snapshot reads are
+  throttled.
+- **Deadlines and caps:** HTTP ingest bodies get a per-request read deadline;
+  `POST /rent` caps the CSRF form at 16 KiB with `MaxBytesReader`; unknown
+  `Origin` schemes are refused.
+- **Smaller fixes:** `/healthz` no longer returns the backend error string; IPv6
+  limiter/owner keys fold to /64; expired dumpsters reject `List`/mutations before
+  the reaper.
+- **Tests added** for each item, including budget accounting, Redis trim, gRPC
+  cap, WS/SSE/live gates, slow-body deadline and oversized rent-form rejection.

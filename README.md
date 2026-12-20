@@ -172,14 +172,15 @@ honest about it.
 ### Abuse ceilings
 
 There is no authentication, so every knob here exists so one caller cannot ruin
-the party for everyone else. All are per client address.
+the party for everyone else. All are keyed per client address, with IPv6 folded
+to its /64 so rotating inside an allocation does not reset the allowance.
 
 | Flag | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `-max` | `DUMPSTER_MAX_DUMPSTERS` | `50000` | live dumpsters across the whole board |
 | `-max-per-ip` | `DUMPSTER_MAX_PER_IP` | `500` | live dumpsters per address |
-| `-ingest-per-minute` | `DUMPSTER_INGEST_PER_MINUTE` | `600` | requests/frames/datagrams per address per minute |
-| `-max-conns-per-ip` | `DUMPSTER_MAX_CONNS_PER_IP` | `64` | concurrent TCP/WebSocket/SSE sessions per address |
+| `-ingest-per-minute` | `DUMPSTER_INGEST_PER_MINUTE` | `600` | ingested items (HTTP requests, WS frames, SSE opens, snapshots, gRPC calls, UDP datagrams) per address per minute |
+| `-max-conns-per-ip` | `DUMPSTER_MAX_CONNS_PER_IP` | `64` | concurrent TCP/WebSocket/SSE/gRPC sessions per address (including `/_live`) |
 | — | `DUMPSTER_RENT_PER_HOUR` | `10` | how many dumpsters one address may rent per hour |
 
 A rate limit and a connection cap are not the same control, which is why both
@@ -226,8 +227,9 @@ gets a token the running process will accept.
 In-memory is the default: fast, no dependencies, and gone when the process stops.
 Redis buys two things — survival across restarts (only with `appendonly yes`) and
 multiple app instances behind a load balancer, since dashboard updates are relayed
-over Pub/Sub. `/healthz` returns `503` with the reason when the backend is
-unreachable; a dead Redis otherwise makes every dumpster read as "gone".
+over Pub/Sub. `/healthz` returns `503 {"ok":false}` when the backend is
+unreachable (the underlying error is logged server-side); a dead Redis otherwise
+makes every dumpster read as "gone".
 
 ## Deploying
 
@@ -282,7 +284,8 @@ silently stop working; and it rewrites the client address, so every record shows
 Cloudflare edge IP and your per-IP limits throttle the whole internet as a single
 caller. Cloudflare's idle timeout would also cut silent SSE streams.
 
-Health check: `GET /healthz` → `200 {"ok":true}`, or `503` with a reason.
+Health check: `GET /healthz` → `200 {"ok":true}`, or `503 {"ok":false}` when the
+backend cannot be reached.
 
 Static assets are requested as `/static/app.js?v=<build>`, and the build stamp is
 compiled in. That makes the URLs immutable, so they are served
@@ -490,10 +493,11 @@ landing page and the debug page cannot be framed (`X-Frame-Options: DENY` plus
 `/d/<uuid>/<subpath>` — the ingest surface — never to the HTML pages that carry a
 token.
 
-Every protocol shares one per-address ingest budget: an HTTP request, a TCP line,
-a UDP datagram and a **gRPC call** all draw on the same allowance, so no protocol
-is a free lane around the limits. The last full review — method, findings,
-accepted risk and the reasoning behind each control — is in
+Every protocol shares one per-address ingest budget: an HTTP request, a
+WebSocket connection and each of its frames, an SSE listener, a gRPC call, a UDP
+datagram and a snapshot read all draw on the same allowance, so no protocol is a
+free lane around the limits. The last full review — method, findings, accepted
+risk and the reasoning behind each control — is in
 [docs/security-review.md](docs/security-review.md).
 
 ## Development

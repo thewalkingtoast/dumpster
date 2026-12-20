@@ -39,7 +39,14 @@ func (a *App) ingestHTTP(w http.ResponseWriter, r *http.Request, sid, sub string
 	}
 
 	bodyStart := time.Now()
+	rc := http.NewResponseController(w)
+	if a.bodyReadTimeout > 0 {
+		_ = rc.SetReadDeadline(time.Now().Add(a.bodyReadTimeout))
+	}
 	body, truncated := readBody(r.Body, a.cfg.MaxBody)
+	if a.bodyReadTimeout > 0 {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
 	bodyUS := time.Since(bodyStart).Microseconds()
 
 	seq, err := a.recordHTTP(d, r, sub, start, body, truncated, bodyUS)

@@ -240,3 +240,56 @@ func TestRemovedEmitEndpointSaysWhatReplacedIt(t *testing.T) {
 		t.Fatalf("a call to the removed endpoint recorded %d row(s)", n)
 	}
 }
+
+// One frame must remain one frame even if a future publisher hands the writer
+// data with embedded newlines: data lines are split, never emitted as fields.
+func TestSSEFrameCannotForgeFieldsFromData(t *testing.T) {
+	frame := sseFrame(7, "legit", "first\n\nid: 1\nevent: forged\ndata: injected")
+	events := 0
+	for _, line := range strings.Split(frame, "\n") {
+		if strings.HasPrefix(line, "event: ") {
+			events++
+			if line != "event: legit" {
+				t.Fatalf("unexpected event line %q", line)
+			}
+		}
+	}
+	if events != 1 {
+		t.Fatalf("frame has %d event lines:\n%s", events, frame)
+	}
+	want := "id: 7\nevent: legit\ndata: first\ndata: \ndata: id: 1\ndata: event: forged\ndata: data: injected\n\n"
+	if frame != want {
+		t.Fatalf("frame = %q, want %q", frame, want)
+	}
+}
+
+// Opening an SSE listener mints a record and triggers the welcome burst, so it
+// must draw on the per-address ingest budget just like HTTP and gRPC.
+func TestSSEListenerDrawsOnIngestBudget(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.IngestPerMinute = 1 })
+	id := rent(t, a)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.BaseURL()+"/d/"+id+"/sse", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatalf("first SSE listener: %v", err)
+	}
+	defer first.Body.Close()
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first SSE status = %d, want 200", first.StatusCode)
+	}
+
+	second, err := (&http.Client{Timeout: 3 * time.Second}).Get(a.BaseURL() + "/d/" + id + "/sse")
+	if err != nil {
+		t.Fatalf("second SSE listener: %v", err)
+	}
+	defer second.Body.Close()
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second SSE status = %d, want 429", second.StatusCode)
+	}
+}

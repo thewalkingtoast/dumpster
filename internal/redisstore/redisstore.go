@@ -99,52 +99,76 @@ func (b *Backend) key(parts ...string) string {
 func (b *Backend) Create(owner string) (model.Dumpster, error) {
 	ctx := context.Background()
 	now := b.now().UTC()
-	if b.limits.MaxDumpsters > 0 {
-		n, err := b.rdb.SCard(ctx, b.key("ids")).Result()
-		if err != nil {
-			return model.Dumpster{}, err
-		}
-		if int(n) >= b.limits.MaxDumpsters {
-			return model.Dumpster{}, store.ErrFull
-		}
-	}
-	// Per-caller cap. The allowance is a sorted set scored by expiry, so the
-	// count prunes itself: expired members are dropped before counting instead
-	// of lingering forever the way a plain set would.
+	expires := now.Add(b.ttl)
+	idsKey := b.key("ids")
 	ipKey := b.key("ip", owner)
-	if b.limits.MaxPerIP > 0 {
-		if err := b.rdb.ZRemRangeByScore(ctx, ipKey, "-inf", strconv.FormatInt(now.Unix(), 10)).Err(); err != nil {
-			return model.Dumpster{}, err
-		}
-		n, err := b.rdb.ZCard(ctx, ipKey).Result()
-		if err != nil {
-			return model.Dumpster{}, err
-		}
-		if int(n) >= b.limits.MaxPerIP {
-			return model.Dumpster{}, store.ErrFullPerIP
-		}
-	}
 	for attempt := 0; attempt < 5; attempt++ {
 		sid, err := id.New()
 		if err != nil {
 			return model.Dumpster{}, err
 		}
-		expires := now.Add(b.ttl)
-		pipe := b.rdb.TxPipeline()
-		pipe.HSet(ctx, b.key("d", sid),
-			"created_at", now.UnixNano(),
-			"expires_at", expires.UnixNano())
-		pipe.PExpireAt(ctx, b.key("d", sid), expires)
-		pipe.SAdd(ctx, b.key("ids"), sid)
-		pipe.ZAdd(ctx, ipKey, redis.Z{Score: float64(expires.Unix()), Member: sid})
-		pipe.ExpireAt(ctx, ipKey, expires)
-		if _, err := pipe.Exec(ctx); err != nil {
+		res, err := createDumpsterScript.Run(ctx, b.rdb,
+			[]string{idsKey, ipKey, b.key("d", sid)},
+			b.limits.MaxDumpsters, b.limits.MaxPerIP,
+			now.Unix(), now.UnixNano(), expires.UnixNano(),
+			expires.UnixMilli(), expires.Unix(), sid,
+		).Int()
+		if err != nil {
 			return model.Dumpster{}, err
 		}
-		return model.Dumpster{ID: sid, CreatedAt: now, ExpiresAt: expires}, nil
+		switch res {
+		case 1:
+			return model.Dumpster{ID: sid, CreatedAt: now, ExpiresAt: expires}, nil
+		case 0:
+			continue // uuid collision; try another
+		case -1:
+			return model.Dumpster{}, store.ErrFull
+		case -2:
+			return model.Dumpster{}, store.ErrFullPerIP
+		default:
+			return model.Dumpster{}, fmt.Errorf("create script returned %d", res)
+		}
 	}
 	return model.Dumpster{}, errors.New("could not mint a unique dumpster id")
 }
+
+// createDumpsterScript checks both ceilings and writes the dumpster in one
+// atomic step. Separate SCard/ZCard reads followed by a pipeline let concurrent
+// rents all observe a free slot and overshoot the allowance.
+var createDumpsterScript = redis.NewScript(`
+local idsKey = KEYS[1]
+local ipKey = KEYS[2]
+local dumpKey = KEYS[3]
+local maxDumpsters = tonumber(ARGV[1])
+local maxPerIP = tonumber(ARGV[2])
+local nowSec = tonumber(ARGV[3])
+local createdNanos = ARGV[4]
+local expiresNanos = ARGV[5]
+local expiresMs = tonumber(ARGV[6])
+local expiresSec = tonumber(ARGV[7])
+local sid = ARGV[8]
+
+if maxDumpsters > 0 and redis.call('SCARD', idsKey) >= maxDumpsters then
+  return -1
+end
+if maxPerIP > 0 then
+  redis.call('ZREMRANGEBYSCORE', ipKey, '-inf', nowSec)
+  if redis.call('ZCARD', ipKey) >= maxPerIP then
+    return -2
+  end
+end
+if redis.call('EXISTS', dumpKey) == 1 then
+  return 0
+end
+redis.call('HSET', dumpKey, 'created_at', createdNanos, 'expires_at', expiresNanos)
+redis.call('PEXPIREAT', dumpKey, expiresMs)
+redis.call('SADD', idsKey, sid)
+if maxPerIP > 0 then
+  redis.call('ZADD', ipKey, expiresSec, sid)
+  redis.call('EXPIREAT', ipKey, expiresSec)
+end
+return 1
+`)
 
 // Get returns the dumpster if it exists and has not expired.
 func (b *Backend) Get(sid string) (model.Dumpster, bool) {
@@ -203,18 +227,41 @@ func (b *Backend) Add(sid string, rec *model.Record) (model.Record, error) {
 
 	listKey := b.key("r", sid)
 	recKey := b.key("rec", sid, strconv.FormatInt(seq, 10))
-	pipe := b.rdb.TxPipeline()
-	pipe.LPush(ctx, listKey, seq)
-	pipe.LTrim(ctx, listKey, 0, int64(b.limits.MaxRecords-1))
-	pipe.Set(ctx, recKey, blob, 0)
-	pipe.PExpireAt(ctx, listKey, d.ExpiresAt)
-	pipe.PExpireAt(ctx, recKey, d.ExpiresAt)
-	pipe.PExpireAt(ctx, b.key("seq", sid), d.ExpiresAt)
-	if _, err := pipe.Exec(ctx); err != nil {
+	if err := addRecordScript.Run(ctx, b.rdb,
+		[]string{listKey, b.key("seq", sid), recKey},
+		b.limits.MaxRecords, strconv.FormatInt(seq, 10), blob,
+		d.ExpiresAt.UnixMilli(), b.key("rec", sid)+":").Err(); err != nil {
 		return model.Record{}, err
 	}
 	return stored, nil
 }
+
+// addRecordScript pushes the new record and trims the list atomically, deleting
+// the evicted rec:<id>:<seq> keys in the same step. Without the DELs the list
+// stayed capped at MaxRecords while every trimmed record remained in Redis until
+// the dumpster expired.
+var addRecordScript = redis.NewScript(`
+local listKey = KEYS[1]
+local seqKey = KEYS[2]
+local recKey = KEYS[3]
+local maxRecords = tonumber(ARGV[1])
+local seq = ARGV[2]
+local blob = ARGV[3]
+local expiresAt = tonumber(ARGV[4])
+local recPrefix = ARGV[5]
+
+redis.call('LPUSH', listKey, seq)
+local evicted = redis.call('LRANGE', listKey, maxRecords, -1)
+redis.call('LTRIM', listKey, 0, maxRecords - 1)
+for _, old in ipairs(evicted) do
+  redis.call('DEL', recPrefix .. old)
+end
+redis.call('SET', recKey, blob)
+redis.call('PEXPIREAT', listKey, expiresAt)
+redis.call('PEXPIREAT', recKey, expiresAt)
+redis.call('PEXPIREAT', seqKey, expiresAt)
+return seq
+`)
 
 // AppendEvent rewrites one record with an extra event.
 //

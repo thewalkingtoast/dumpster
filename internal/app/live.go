@@ -45,6 +45,18 @@ func (a *App) handleLive(w http.ResponseWriter, r *http.Request, sid string) {
 		return
 	}
 
+	release, admitted := a.admitConn(a.clientIP(r))
+	if !admitted {
+		http.Error(w, "too many open connections from this address", http.StatusTooManyRequests)
+		return
+	}
+	defer release()
+	if !a.admitIngest(a.clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return

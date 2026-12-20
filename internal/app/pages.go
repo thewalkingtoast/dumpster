@@ -69,7 +69,7 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleRent(w http.ResponseWriter, r *http.Request) {
 	// Checked before the rate limiter: a forged request must not spend the
 	// caller's allowance any more than it should mint a dumpster.
-	if !a.csrfOK(r) {
+	if !a.csrfOK(w, r) {
 		a.renderError(w, http.StatusForbidden, "That request did not come from this page",
 			"Reload the page and press the button again.")
 		return
@@ -118,7 +118,7 @@ func humanDuration(d time.Duration) string {
 
 // clientIP is the address used for rate limiting.
 func (a *App) clientIP(r *http.Request) string {
-	return remoteFrom(r, a.cfg.TrustProxy, a.cfg.TrustRealIP).IP
+	return limitKey(remoteFrom(r, a.cfg.TrustProxy, a.cfg.TrustRealIP).IP)
 }
 
 // handleDumpsterPage renders the shell; the JS fills the list from
@@ -150,6 +150,11 @@ func (a *App) handleDumpsterPage(w http.ResponseWriter, r *http.Request) {
 // handleRecordsJSON returns the snapshot the page loads before the socket opens,
 // and the thing to curl when you want to read a dumpster from a script.
 func (a *App) handleRecordsJSON(w http.ResponseWriter, r *http.Request) {
+	if !a.admitIngest(a.clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
 	canonical, err := id.Canonical(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "not a dumpster url", http.StatusNotFound)
