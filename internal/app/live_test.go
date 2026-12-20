@@ -132,3 +132,27 @@ func TestLiveSocketIsGatedPerAddress(t *testing.T) {
 	}
 	third.CloseNow()
 }
+
+// Opening the dashboard socket also sends a full snapshot, so it draws on the
+// per-address ingest budget too.
+func TestLiveSocketDrawsOnIngestBudget(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.IngestPerMinute = 1 })
+	id := rent(t, a)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first, _, err := websocket.Dial(ctx, wsURL(a, "/d/"+id+"/_live"), nil)
+	if err != nil {
+		t.Fatalf("first live dial: %v", err)
+	}
+	defer first.CloseNow()
+
+	second, res, err := websocket.Dial(ctx, wsURL(a, "/d/"+id+"/_live"), nil)
+	if err == nil {
+		second.CloseNow()
+		t.Fatal("the over-budget live socket was accepted")
+	}
+	if res != nil && res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second live dial status = %d, want 429", res.StatusCode)
+	}
+}

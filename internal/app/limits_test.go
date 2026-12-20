@@ -127,3 +127,28 @@ func TestConnGateReleasesOnClose(t *testing.T) {
 		t.Fatalf("gate still holds %d after every connection closed", held)
 	}
 }
+
+func TestLimitKeyNormalizesIPv6ToSlash64(t *testing.T) {
+	if a, b := limitKey("2001:db8:abcd:12::1"), limitKey("2001:db8:abcd:12:ffff:ffff:ffff:ffff"); a != b {
+		t.Fatalf("same /64 keys differ: %q vs %q", a, b)
+	}
+	if a, b := limitKey("2001:db8:abcd:12::1"), limitKey("2001:db8:abcd:13::1"); a == b {
+		t.Fatalf("different /64 blocks collapsed to %q", a)
+	}
+	if got := limitKey("203.0.113.7"); got != "203.0.113.7" {
+		t.Fatalf("IPv4 key = %q, want unchanged", got)
+	}
+}
+
+func TestRentRateLimitTreatsIPv6AsSlash64(t *testing.T) {
+	a := newTestApp(t, func(c *Config) {
+		c.RentPerHour = 1
+		c.TrustProxy = true
+	})
+	if res, _, _ := postRent(t, a, "2001:db8:1::1"); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("first rent = %d, want 303", res.StatusCode)
+	}
+	if res, _, _ := postRent(t, a, "2001:db8:1::2"); res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second rent from the same /64 = %d, want 429", res.StatusCode)
+	}
+}

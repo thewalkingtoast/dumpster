@@ -2,6 +2,7 @@ package app
 
 import (
 	"net"
+	"net/netip"
 	"sync"
 )
 
@@ -63,16 +64,31 @@ func (g *connGate) held(key string) int {
 // admitConn gates a long-lived connection for the caller, returning the release
 // function to defer. A caller over the cap is refused before any record exists.
 func (a *App) admitConn(ip string) (func(), bool) {
-	if !a.conns.acquire(ip) {
+	key := limitKey(ip)
+	if !a.conns.acquire(key) {
 		return func() {}, false
 	}
-	return func() { a.conns.release(ip) }, true
+	return func() { a.conns.release(key) }, true
 }
 
 // admitIngest rate-limits one ingested item — a request, a frame, a datagram.
 // UDP has no way to refuse, so its caller drops instead.
 func (a *App) admitIngest(ip string) bool {
-	return a.ingest.Allow(ip)
+	return a.ingest.Allow(limitKey(ip))
+}
+
+// limitKey folds an IPv6 address to its /64, so a caller cannot rotate through
+// 2^64 addresses in one allocation to reset their allowance. IPv4 is unchanged.
+func limitKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().Addr().String()
+	}
+	return addr.String()
 }
 
 // gatedListener applies the per-address connection cap to a stream listener.

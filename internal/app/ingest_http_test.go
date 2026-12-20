@@ -226,6 +226,22 @@ func TestRecordsJSONNewestFirst(t *testing.T) {
 	}
 }
 
+// Snapshot reads build and gzip the whole dumpster; repeated requests must draw
+// on the per-address budget instead of being free CPU amplification.
+func TestRecordsJSONIsRateLimited(t *testing.T) {
+	a := newTestApp(t, func(c *Config) { c.IngestPerMinute = 1 })
+	id := rent(t, a)
+
+	first, _ := get(t, a.BaseURL()+"/d/"+id+"/_records.json")
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first snapshot = %d, want 200", first.StatusCode)
+	}
+	second, _ := get(t, a.BaseURL()+"/d/"+id+"/_records.json")
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second snapshot = %d, want 429", second.StatusCode)
+	}
+}
+
 func TestDebugPageShell(t *testing.T) {
 	a := newTestApp(t)
 	id := rent(t, a)
