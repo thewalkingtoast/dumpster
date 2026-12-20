@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -262,5 +263,39 @@ func TestTrimmedRecordKeysAreDeleted(t *testing.T) {
 		if mr.Exists(key) {
 			t.Fatalf("trimmed record key %s is still stored", key)
 		}
+	}
+}
+
+// The per-caller cap is checked before the create pipeline; concurrent requests
+// must not all observe a free slot and overshoot the allowance.
+func TestCreateCapsAreAtomicUnderConcurrency(t *testing.T) {
+	b, _ := newBackend(t, func(o *Options) {
+		o.MaxPerIP = 1
+		o.MaxDumpsters = 0
+		o.TTL = time.Hour
+	})
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	created := 0
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := b.Create("9.9.9.9")
+			switch {
+			case err == nil:
+				mu.Lock()
+				created++
+				mu.Unlock()
+			case errors.Is(err, store.ErrFullPerIP):
+			default:
+				t.Errorf("unexpected Create error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if created != 1 {
+		t.Fatalf("concurrent Create minted %d dumpsters, want 1", created)
 	}
 }
