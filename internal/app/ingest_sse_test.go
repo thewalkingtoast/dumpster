@@ -241,6 +241,28 @@ func TestRemovedEmitEndpointSaysWhatReplacedIt(t *testing.T) {
 	}
 }
 
+// One frame must remain one frame even if a future publisher hands the writer
+// data with embedded newlines: data lines are split, never emitted as fields.
+func TestSSEFrameCannotForgeFieldsFromData(t *testing.T) {
+	frame := sseFrame(7, "legit", "first\n\nid: 1\nevent: forged\ndata: injected")
+	events := 0
+	for _, line := range strings.Split(frame, "\n") {
+		if strings.HasPrefix(line, "event: ") {
+			events++
+			if line != "event: legit" {
+				t.Fatalf("unexpected event line %q", line)
+			}
+		}
+	}
+	if events != 1 {
+		t.Fatalf("frame has %d event lines:\n%s", events, frame)
+	}
+	want := "id: 7\nevent: legit\ndata: first\ndata: \ndata: id: 1\ndata: event: forged\ndata: data: injected\n\n"
+	if frame != want {
+		t.Fatalf("frame = %q, want %q", frame, want)
+	}
+}
+
 // Opening an SSE listener mints a record and triggers the welcome burst, so it
 // must draw on the per-address ingest budget just like HTTP and gRPC.
 func TestSSEListenerDrawsOnIngestBudget(t *testing.T) {
