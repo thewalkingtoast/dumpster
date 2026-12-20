@@ -397,3 +397,31 @@ func TestStripBodiesClearsEventPayloads(t *testing.T) {
 		t.Fatalf("stripped record kept event payload: %+v", rec.Events[0])
 	}
 }
+
+// Expiry must hide a dumpster from reads and reject mutations even before the
+// reaper has swept the entry out of the map.
+func TestExpiredDumpsterHidesFromListAndMutations(t *testing.T) {
+	s := New(Limits{MaxRecords: 5}, 40*time.Millisecond)
+	d, err := s.Create("10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.Add(d.ID, &model.Record{Kind: model.KindWS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	if _, ok := s.List(d.ID); ok {
+		t.Fatal("List returned records for an expired dumpster")
+	}
+	if _, err := s.AppendEvent(d.ID, rec.Seq, model.Event{Type: "chunk"}); err != ErrNotFound {
+		t.Fatalf("AppendEvent on expired = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Close(d.ID, rec.Seq, "late"); err != ErrNotFound {
+		t.Fatalf("Close on expired = %v, want ErrNotFound", err)
+	}
+	if _, err := s.PatchReq(d.ID, rec.Seq, func(*model.Request) {}); err != ErrNotFound {
+		t.Fatalf("PatchReq on expired = %v, want ErrNotFound", err)
+	}
+}

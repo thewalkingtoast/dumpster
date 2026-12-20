@@ -134,6 +134,9 @@ func (s *Store) PatchReq(sid string, seq uint64, fn func(*model.Request)) (model
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.dump.ExpiresAt.After(s.now()) {
+		return model.Record{}, ErrNotFound
+	}
 	r := e.find(seq)
 	if r == nil || r.Req == nil {
 		return model.Record{}, ErrNotFound
@@ -312,6 +315,9 @@ func (s *Store) List(sid string) ([]model.Record, bool) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.dump.ExpiresAt.After(s.now()) {
+		return nil, false
+	}
 	out := make([]model.Record, 0, len(e.records))
 	for i := len(e.records) - 1; i >= 0; i-- {
 		out = append(out, *e.records[i])
@@ -329,6 +335,9 @@ func (s *Store) AppendEvent(sid string, seq uint64, ev model.Event) (model.Recor
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.dump.ExpiresAt.After(s.now()) {
+		return model.Record{}, ErrNotFound
+	}
 	r := e.find(seq)
 	if r == nil {
 		return model.Record{}, ErrNotFound
@@ -365,6 +374,9 @@ func (s *Store) Close(sid string, seq uint64, note string) (model.Record, error)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.dump.ExpiresAt.After(s.now()) {
+		return model.Record{}, ErrNotFound
+	}
 	r := e.find(seq)
 	if r == nil {
 		return model.Record{}, ErrNotFound
