@@ -294,7 +294,8 @@ edge-case findings:
   events in `dropped_events`; `stripBodies` clears both text and base64 event
   payloads, including records with no `Request` (TCP/UDP).
 - **Redis retention:** record trimming now deletes the evicted
-  `dumpster:rec:<id>:<seq>` keys atomically in Lua.
+  `dumpster:rec:<id>:<seq>` keys atomically in Lua, and dumpster creation checks
+  both caps and writes in one Lua step so concurrent rents cannot overshoot them.
 - **Connection and ingest parity:** `/_live` sockets use `admitConn`; gRPC
   connections use the same per-address connection gate; WebSocket accepts and
   frames and SSE listener opens draw on `admitIngest`; snapshot reads are

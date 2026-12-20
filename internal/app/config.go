@@ -68,7 +68,7 @@ type Config struct {
 	// Abuse ceilings. Renting was always limited; consuming was not, and the raw
 	// ports have no other protection in front of them.
 	IngestPerMinute int
-	MaxConnsPerIP   int
+	MaxConnsPerIP   int // concurrent tcp/websocket/sse/grpc sessions per address
 }
 
 // DefaultConfig is the configuration the plan's expected outputs assume.
