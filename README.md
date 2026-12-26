@@ -223,6 +223,7 @@ gets a token the running process will accept.
 | --- | --- | --- | --- |
 | `-redis` | `DUMPSTER_REDIS_URL` | unset | use Redis instead of in-memory storage |
 | — | `DUMPSTER_INSTANCE_ID` | random | instance identity for Pub/Sub self-echo filtering |
+| — | `DUMP_MEMORY_TO_STORE_ON_STOP` | off | keep memory primary, snapshot it to Redis on stop and restore on boot (`1`, `on` or `true`) |
 
 In-memory is the default: fast, no dependencies, and gone when the process stops.
 Redis buys two things — survival across restarts (only with `appendonly yes`) and
@@ -230,6 +231,14 @@ multiple app instances behind a load balancer, since dashboard updates are relay
 over Pub/Sub. `/healthz` returns `503 {"ok":false}` when the backend is
 unreachable (the underlying error is logged server-side); a dead Redis otherwise
 makes every dumpster read as "gone".
+
+`DUMP_MEMORY_TO_STORE_ON_STOP=1` (or `on`/`true`) is the middle path: reads and
+writes stay in process memory, but on SIGTERM/SIGINT — what a container stop
+sends — every live dumpster and its records are serialized into a Redis hash
+(`dumpster:memory`), and the next start loads that snapshot back into memory
+before the listeners open. It requires `DUMPSTER_REDIS_URL` and is single-instance
+(no Pub/Sub relay, because the yard lives in each process's memory). Dumpster
+TTLs are preserved; expired dumpsters are skipped when the snapshot is restored.
 
 ## Deploying
 
@@ -450,7 +459,7 @@ Each of those earns its place:
 | `429` on the landing page | `DUMPSTER_RENT_PER_HOUR` | wait an hour |
 | A record has `body_bytes` but `body_skipped: true` | board byte budget | raise `-max-bytes` |
 | Body is present but `truncated: true` | 64 KiB preview / `-max-body` cap | raise `-max-body` |
-| Every dumpster reads "gone" after a redeploy | in-memory backend | that is the design; use Redis to persist |
+| Every dumpster reads "gone" after a redeploy | in-memory backend | that is the design; use Redis to persist, or set `DUMP_MEMORY_TO_STORE_ON_STOP=1` to snapshot memory to Redis on stop |
 | The wrong client IP is recorded | proxy header trust | see step 4 above; check `remote.forwarded_for` and `remote.x_real_ip` |
 | Cross-origin `fetch` gets no records | wildcard CORS is scoped to `/d/<uuid>/<subpath>` | request a subpath, not the HTML page |
 | Page renders but assets 404 after an upgrade | stale browser cache | hard-refresh (Cmd/Ctrl-Shift-R) |

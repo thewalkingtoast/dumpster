@@ -21,6 +21,12 @@ type Config struct {
 	// backends implement store.Backend, so nothing else changes.
 	RedisURL string
 
+	// MemoryToStoreOnStop keeps the in-memory store primary but snapshots every
+	// live dumpster to Redis on shutdown and restores it on boot, so a container
+	// restart keeps the yard without paying for Redis on every read. Requires
+	// RedisURL. Toggled by DUMP_MEMORY_TO_STORE_ON_STOP.
+	MemoryToStoreOnStop bool
+
 	// InstanceID identifies this process in the pub/sub relay, so it can ignore
 	// its own messages. Generated per process when empty.
 	InstanceID string
@@ -118,6 +124,12 @@ func (c Config) FromEnv() Config {
 	}
 	if v := os.Getenv("DUMPSTER_REDIS_URL"); v != "" {
 		c.RedisURL = v
+	}
+	if v, ok := os.LookupEnv("DUMP_MEMORY_TO_STORE_ON_STOP"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "on", "true":
+			c.MemoryToStoreOnStop = true
+		}
 	}
 	if v := os.Getenv("DUMPSTER_INSTANCE_ID"); v != "" {
 		c.InstanceID = v

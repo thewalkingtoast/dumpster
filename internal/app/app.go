@@ -39,6 +39,12 @@ type App struct {
 	rl     *ratelimit.Limiter
 	ingest *ratelimit.Limiter
 
+	// snapshotter is non-nil when DUMP_MEMORY_TO_STORE_ON_STOP is on: mem stays
+	// the primary store and snapshotter saves/restores it through Redis.
+	snapshotter *redisstore.Snapshotter
+	mem         *store.Store
+	snapOnce    sync.Once
+
 	// sseKeepAlive is how often an idle listener gets a comment line. Proxies cut
 	// silent streams (nginx proxy_read_timeout, Cloudflare 100s, many middleboxes
 	// sooner), and a debug page whose stream quietly dies is worse than useless.
@@ -182,7 +188,7 @@ func (a *App) Start() error {
 	go a.readUDP(ul)
 	go a.reapLoop()
 
-	if a.cfg.RedisURL != "" {
+	if a.cfg.RedisURL != "" && !a.cfg.MemoryToStoreOnStop {
 		self := a.cfg.InstanceID
 		if self == "" {
 			self, _ = id.New()
@@ -200,6 +206,9 @@ func (a *App) Start() error {
 // Shutdown stops accepting, drains the HTTP server, and ends the reaper.
 // Shutdown drains in the order that keeps the ctx budget useful.
 //
+// A memory snapshot (when enabled) is written first, before anything can block:
+// the signal trap's one durable job must not be starved by a lingering stream.
+//
 // HTTP goes first because it is the only listener whose handlers can be
 // mid-request, and it is the only one that honours the deadline. Keep-alives are
 // disabled first so idle connections are closed rather than held open.
@@ -211,10 +220,28 @@ func (a *App) Start() error {
 // The remaining listeners are closed last, after which the app context is
 // cancelled to retire the reaper and any pub/sub relay.
 func (a *App) Shutdown(ctx context.Context) error {
+	var firstErr error
+	// Snapshot before draining: an open SSE stream can consume the whole ctx
+	// budget in http.Server.Shutdown, and the one thing a container stop must
+	// not skip is serializing the yard. Saving while listeners are still open is
+	// safe — Export takes each entry's lock — and snapOnce keeps a second
+	// Shutdown (after the store is empty) from overwriting the snapshot.
+	if a.snapshotter != nil {
+		a.snapOnce.Do(func() {
+			if err := a.saveMemorySnapshot(ctx); err != nil {
+				firstErr = err
+			}
+			if err := a.snapshotter.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		})
+	}
 	if a.httpSrv != nil {
 		a.httpSrv.SetKeepAlivesEnabled(false)
 		if err := a.httpSrv.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	if a.grpcSrv != nil {
@@ -240,6 +267,20 @@ func (a *App) Shutdown(ctx context.Context) error {
 		_ = a.store.Shutdown()
 	}
 	a.cancel()
+	return firstErr
+}
+
+// saveMemorySnapshot serializes every live dumpster to Redis before the store
+// is dropped, so the snapshot is the last state the process saw.
+func (a *App) saveMemorySnapshot(ctx context.Context) error {
+	if a.mem == nil {
+		return nil
+	}
+	snaps := a.mem.Export()
+	if err := a.snapshotter.Save(ctx, snaps); err != nil {
+		return fmt.Errorf("save memory snapshot: %w", err)
+	}
+	a.log.Info("memory snapshot saved", "dumpsters", len(snaps))
 	return nil
 }
 
@@ -263,16 +304,28 @@ func (a *App) Log() *slog.Logger { return a.log }
 // openStore picks the backend. Redis is opt-in, so the default build needs no
 // external service at all.
 func (a *App) openStore() (store.Backend, error) {
+	if a.cfg.MemoryToStoreOnStop {
+		if a.cfg.RedisURL == "" {
+			return nil, errors.New("DUMP_MEMORY_TO_STORE_ON_STOP requires DUMPSTER_REDIS_URL")
+		}
+		snap, err := redisstore.NewSnapshotter(a.ctx, redisstore.SnapshotOptions{URL: a.cfg.RedisURL})
+		if err != nil {
+			return nil, fmt.Errorf("open memory snapshot: %w", err)
+		}
+		mem := a.newMemoryStore()
+		snaps, err := snap.Load(a.ctx)
+		if err != nil {
+			_ = snap.Close()
+			return nil, fmt.Errorf("restore memory snapshot: %w", err)
+		}
+		restored := mem.Restore(snaps)
+		a.mem = mem
+		a.snapshotter = snap
+		a.log.Info("memory snapshot restored", "dumpsters", restored)
+		return mem, nil
+	}
 	if a.cfg.RedisURL == "" {
-		return store.New(store.Limits{
-			MaxRecords:   a.cfg.MaxRecords,
-			MaxEvents:    a.cfg.MaxEvents,
-			MaxDumpsters: a.cfg.MaxDumpsters,
-			MaxPerIP:     a.cfg.MaxPerIP,
-
-			MaxBytesPerDumpster: a.cfg.MaxBytesPerDumpster,
-			MaxBytes:            a.cfg.MaxBytes,
-		}, a.cfg.TTL), nil
+		return a.newMemoryStore(), nil
 	}
 	// The byte ceilings are enforced by the in-memory store. Redis keeps records
 	// out of this process, so its own maxmemory policy is the equivalent control.
@@ -288,4 +341,17 @@ func (a *App) openStore() (store.Backend, error) {
 		MaxDumpsters: a.cfg.MaxDumpsters,
 		MaxPerIP:     a.cfg.MaxPerIP,
 	})
+}
+
+// newMemoryStore builds the in-process store from the configured limits.
+func (a *App) newMemoryStore() *store.Store {
+	return store.New(store.Limits{
+		MaxRecords:   a.cfg.MaxRecords,
+		MaxEvents:    a.cfg.MaxEvents,
+		MaxDumpsters: a.cfg.MaxDumpsters,
+		MaxPerIP:     a.cfg.MaxPerIP,
+
+		MaxBytesPerDumpster: a.cfg.MaxBytesPerDumpster,
+		MaxBytes:            a.cfg.MaxBytes,
+	}, a.cfg.TTL)
 }
