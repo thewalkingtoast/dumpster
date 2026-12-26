@@ -45,9 +45,9 @@ func TestWebManifestIsValidAndComplete(t *testing.T) {
 		StartURL   string `json:"start_url"`
 		ThemeColor string `json:"theme_color"`
 		Icons      []struct {
-			Src    string `json:"src"`
-			Sizes  string `json:"sizes"`
-			Type   string `json:"type"`
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Type    string `json:"type"`
 			Purpose string `json:"purpose"`
 		} `json:"icons"`
 	}

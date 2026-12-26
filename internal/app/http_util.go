@@ -287,16 +287,16 @@ func (a *App) requestEnvelope(r *http.Request, subpath string) *model.Request {
 		}
 	}
 	return &model.Request{
-		Protocol:    scheme,
-		Method:      r.Method,
-		Path:        r.URL.Path,
-		Subpath:     subpath,
-		Query:       r.URL.RawQuery,
-		Host:        r.Host,
+		Protocol:     scheme,
+		Method:       r.Method,
+		Path:         r.URL.Path,
+		Subpath:      subpath,
+		Query:        r.URL.RawQuery,
+		Host:         r.Host,
 		HTTPVersion:  version,
 		ProxyVersion: hop,
-		Headers:     headers,
-		ContentLen:  r.ContentLength,
+		Headers:      headers,
+		ContentLen:   r.ContentLength,
 	}
 }
 

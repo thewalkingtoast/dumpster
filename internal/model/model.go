@@ -76,18 +76,18 @@ type Decoded struct {
 
 // Request is the envelope each protocol fills in as far as it can.
 type Request struct {
-	Protocol    string              `json:"protocol"`
-	Method      string              `json:"method,omitempty"`
-	Path        string              `json:"path,omitempty"`
-	Subpath     string              `json:"subpath,omitempty"` // path minus the "/d/{id}" prefix
-	Query       string              `json:"query,omitempty"`
-	Host        string              `json:"host,omitempty"`
-	HTTPVersion  string             `json:"http_version,omitempty"` // what the client spoke, when known
-	ProxyVersion string             `json:"proxy_version,omitempty"` // the hop's own version, when it differs
-	Headers     map[string][]string `json:"headers,omitempty"`
-	ContentLen  int64               `json:"content_length,omitempty"`
-	BodyBytes   int                 `json:"body_bytes"`
-	Truncated   bool                `json:"truncated,omitempty"`
+	Protocol     string              `json:"protocol"`
+	Method       string              `json:"method,omitempty"`
+	Path         string              `json:"path,omitempty"`
+	Subpath      string              `json:"subpath,omitempty"` // path minus the "/d/{id}" prefix
+	Query        string              `json:"query,omitempty"`
+	Host         string              `json:"host,omitempty"`
+	HTTPVersion  string              `json:"http_version,omitempty"`  // what the client spoke, when known
+	ProxyVersion string              `json:"proxy_version,omitempty"` // the hop's own version, when it differs
+	Headers      map[string][]string `json:"headers,omitempty"`
+	ContentLen   int64               `json:"content_length,omitempty"`
+	BodyBytes    int                 `json:"body_bytes"`
+	Truncated    bool                `json:"truncated,omitempty"`
 	// BodySkipped means the board was over its byte budget when this arrived, so
 	// only the metadata was kept. BodyBytes still reports the real size.
 	BodySkipped bool     `json:"body_skipped,omitempty"`

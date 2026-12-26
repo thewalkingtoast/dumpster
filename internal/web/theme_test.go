@@ -122,10 +122,10 @@ func TestThemesAreLegible(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		theme       string
-		vars        map[string]string
-		bodyMin     float64 // text against the page background
-		uiMin       float64 // muted text against panels
+		theme   string
+		vars    map[string]string
+		bodyMin float64 // text against the page background
+		uiMin   float64 // muted text against panels
 	}{
 		{"dark", dark, 4.5, 3.0},
 		{"light", light, 4.5, 3.0},
