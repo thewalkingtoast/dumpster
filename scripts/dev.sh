@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MODE="${DEV_MODE:-auto}"
-GO_IMAGE="${GO_IMAGE:-golang:1.27.3}"
+GO_IMAGE="${GO_IMAGE:-golang:1.27.5}"
 NAME="${DEV_CONTAINER:-dumpster-dev}"
 # The repo path as the DOCKER DAEMON sees it. The daemon here shares this
 # filesystem, so the shell's own pwd is right; override only for a remote one.

@@ -25,8 +25,10 @@ func TestRefillsOverTime(t *testing.T) {
 	now := time.Now()
 	l.now = func() time.Time { return now }
 
-	if !l.Allow("k") || !l.Allow("k") {
-		t.Fatal("burst of 2 should be allowed")
+	for i := 0; i < 2; i++ {
+		if !l.Allow("k") {
+			t.Fatalf("call %d of burst of 2 should be allowed", i)
+		}
 	}
 	if l.Allow("k") {
 		t.Fatal("third call should be denied")
