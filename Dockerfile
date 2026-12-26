@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27.3-alpine AS build
+FROM golang:1.27.5-alpine AS build
 WORKDIR /src
 
 # Dependencies before source, so editing a .go file does not re-resolve the module
