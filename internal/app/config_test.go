@@ -56,3 +56,22 @@ func TestFromEnvIgnoresGarbage(t *testing.T) {
 		t.Fatalf("garbage env should be ignored, got %+v", c)
 	}
 }
+
+func TestMemoryToStoreOnStopToggle(t *testing.T) {
+	for _, on := range []string{"1", "on", "true", "ON", "True"} {
+		t.Run("on_"+on, func(t *testing.T) {
+			t.Setenv("DUMP_MEMORY_TO_STORE_ON_STOP", on)
+			if c := DefaultConfig().FromEnv(); !c.MemoryToStoreOnStop {
+				t.Fatalf("%q should enable memory-to-redis persistence", on)
+			}
+		})
+	}
+	for _, off := range []string{"0", "off", "false", "yes", ""} {
+		t.Run("off_"+off, func(t *testing.T) {
+			t.Setenv("DUMP_MEMORY_TO_STORE_ON_STOP", off)
+			if c := DefaultConfig().FromEnv(); c.MemoryToStoreOnStop {
+				t.Fatalf("%q should not enable memory-to-redis persistence", off)
+			}
+		})
+	}
+}
